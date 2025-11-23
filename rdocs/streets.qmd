@@ -1,0 +1,303 @@
+---
+title: "streets"
+author: "Henri und Paula"
+date: "`r Sys.Date()'"
+format:
+  html:
+    toc: true
+    embed-resources: true
+---
+
+
+
+```{r}
+library(tidyverse)
+library(knitr)
+library(dplyr)
+library(sf)
+library(ggplot2)
+library(purrr)
+
+options(dplyr.summarise.inform = FALSE)
+
+rm(list = ls())
+```
+
+#import data
+```{r}
+data_radstrassen <- read_csv("../data/rad_rsp_route_line.csv", show_col_types = FALSE)
+```
+
+
+```{r}
+head(data_radstrassen)
+```
+
+```{r}
+data_radstrassen |>
+  filter(status == 2)
+```
+```{r}
+data_radstrassen <- data_radstrassen |>
+  select(
+    FID,
+    objectid,
+    shape
+  )
+
+head(data_radstrassen)
+```
+
+```{r}
+nrow(data_radstrassen)
+```
+
+
+
+
+
+
+#Lage der Radstrasssen
+```{r}
+data_radstrassen_sf <- st_as_sf(data_radstrassen, wkt = "shape", crs = 25832)
+plot(data_radstrassen_sf["objectid"])
+
+ggsave(plot = last_plot(), filename = "../plots/bikestreets.pdf")
+```
+
+
+
+```{r}
+library(sfnetworks)
+library(tidygraph)
+
+net <-as_sfnetwork(data_radstrassen_sf, directed = FALSE)
+net <- net |>
+  activate("nodes") |>
+  mutate(deg = centrality_degree(mode = "all"))
+
+crossings <- net |>
+  activate("nodes") |>
+  filter(deg  > 2) |>
+  st_as_sf()
+
+plot(st_geometry(data_radstrassen_sf), col = "grey")
+plot(st_geometry(crossings), col = "pink", pch = 19, add = TRUE)
+
+```
+
+```{r}
+p <- ggplot() +
+  geom_sf(data = data_radstrassen_sf, color = "grey", size = 1.2) +
+  geom_sf(data = crossings, color = "pink", shape = 19, size = 3) +
+  ggtitle("Street Network with Crossings") +
+  theme_minimal() + theme(legend.position = "top")
+
+ggsave(plot = last_plot(), filename = "../plots/bikestreets_crossings.png")
+```
+
+
+# Kreuzungen
+```{r}
+coords <- st_coordinates(crossings)
+
+crossings_df <- crossings |>
+  st_drop_geometry() |>
+  mutate(crossing_id = row_number()) |>
+  bind_cols(as.data.frame(coords))
+
+head(crossings_df)
+```
+
+
+
+
+
+
+
+# Wegpunkte
+```{r}
+data_radstrassen_sf <- st_as_sf(data_radstrassen, wkt = "shape", crs = 25832)
+
+wegpunkte <- data_radstrassen_sf |>
+  st_cast("POINT") |>
+  mutate(point_id = row_number())
+
+wegpunkte_df <- wegpunkte |>
+  mutate(point_id = row_number()) |>
+  bind_cols(as.data.frame(st_coordinates(wegpunkte)))
+```
+
+
+# Wegpunkte die Kreuzungen sind
+```{r}
+wegpunkte_sf <- st_as_sf(wegpunkte_df, coords = c("X", "Y"), crs = 25832)
+```
+
+```{r}
+wegpunkte_df <-wegpunkte_df |>
+  left_join(crossings_df |> 
+            select(X, Y, crossing_id), by = c("X", "Y")
+  ) 
+
+head(wegpunkte_df)
+```
+
+```{r}
+wegpunkte_sf <- st_as_sf(wegpunkte_df, coords = c("X", "Y"), crs = 25832)
+wegpunkte_sf <- wegpunkte_sf |>
+  group_by(objectid)|>
+  arrange(point_id) |>
+  ungroup()
+```
+
+
+
+
+```{r}
+library(purrr)
+
+
+dist_xy <- function(x1, y1, x2, y2) {
+  sqrt((x2 - x1)^2 + (y2 - y1)^2)
+}
+
+annotate_with_crossings <- function(wegpunkte_df) {
+  wegpunkte_df |>
+    arrange(objectid, point_id) |>
+    group_by(objectid) |>
+    group_modify(~ {
+      df <- .x
+      df <- df |>
+        mutate(
+          dist_to_next = dist_xy(
+            X, Y,
+            lead(X), lead(Y)
+          )
+        )
+      
+      crossing_idx <- which(!is.na(df$crossing_id))
+      
+      if(length(crossing_idx) == 0) {
+        return(df |>
+                 mutate(
+                   upstream_crossing = NA,
+                   downstream_crossing = NA,
+                   dist_upstream = NA,
+                   dist_downstream = NA
+                 ))
+      }
+      
+      df <- df |>
+        mutate(
+           idx = row_number(),
+          # Sicherstellen, dass der Index für upstream_idx gültig ist
+          upstream_idx = map_int(idx, function(i) {
+            prev <- crossing_idx[crossing_idx < i]
+            if(length(prev) == 0) return(NA_integer_)  # Wenn keine vorherige Kreuzung existiert, gib NA zurück
+            max(prev)  # Den Index der vorherigen Kreuzung
+          }),
+          
+          # Sicherstellen, dass der Index für downstream_idx gültig ist
+          downstream_idx = map_int(idx, function(i) {
+            nextcr <- crossing_idx[crossing_idx > i]
+            if(length(nextcr) == 0) return(NA_integer_)  # Wenn keine nachfolgende Kreuzung existiert, gib NA zurück
+            min(nextcr)  # Den Index der nächsten Kreuzung
+          }),
+
+
+          
+           upstream_crossing_id = ifelse(is.na(upstream_idx),
+                                          NA,
+                                          df$crossing_id[upstream_idx]),
+           downstream_crossing_id = ifelse(is.na(downstream_idx),
+                                           NA,
+                                           df$crossing_id[downstream_idx])
+        )
+      
+      df <- df |>
+        mutate(
+          dist_upstream = pmap_dbl(
+            list(idx, upstream_idx),
+            function(i, u) {
+              if (is.na(u)) return(NA_real_)
+              if(i == u) return(0)
+              sum(df$dist_to_next[u:(i - 1)], na.rm = TRUE)
+            }
+          ),
+          
+          dist_downstream = pmap_dbl(
+            list(idx, downstream_idx),
+            function(i, d) {
+              if (is.na(d)) return(NA_real_)
+              if (i == d) return(0)
+              sum(df$dist_to_next[i:(d-1)], na.rm = TRUE)
+            }
+          )
+        ) |>
+        select(-idx, -upstream_idx, -downstream_idx)
+      
+      df
+      
+    }) |>
+    ungroup()
+}
+```
+
+
+
+
+
+```{r}
+wegpunkte_aug <- annotate_with_crossings(wegpunkte_df) |>
+  select(-upstream_crossing, -downstream_crossing)
+
+head(wegpunkte_aug)
+
+```
+
+
+
+
+```{r}
+library(sfnetworks)
+library(tidygraph)
+library(viridis)
+
+# Create the network object
+net <- as_sfnetwork(data_radstrassen_sf, directed = FALSE)
+
+# Calculate centrality measures
+net <- net |>
+  activate("nodes") |>
+  mutate(deg = centrality_degree(mode = "all"))
+
+# Filter crossings (nodes) with degree > 2
+crossings <- net |>
+  activate("nodes") |>
+  filter(deg > 2) |>
+  st_as_sf()
+
+# Plot the street network and crossings
+plot(st_geometry(data_radstrassen_sf), col = "grey", main = "Street Network with Crossings")
+plot(st_geometry(net), add = TRUE, col = "black", lwd = 1)  # Plot edges
+plot(st_geometry(crossings), col = viridis::viridis(100)[crossings$deg], pch = 19, cex = 1.5, add = TRUE)
+
+# Add a legend
+legend("topright", legend = c("Street Segments", "Crossings"), fill = c("grey", "pink"))
+
+ggsave(plot = last_plot(), filename = "../plots/bikestreets_network.jpg")
+```
+
+
+
+
+
+
+
+
+
+
+
+
+

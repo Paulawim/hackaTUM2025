@@ -1,0 +1,79 @@
+---
+title: "streets"
+author: "Henri und Paula"
+date: "`r Sys.Date()'"
+format:
+  html:
+    toc: true
+    embed-resources: true
+---
+
+
+
+```{r}
+library(tidyverse)
+library(knitr)
+library(dplyr)
+library(sf)
+library(ggplot2)
+
+options(dplyr.summarise.inform = FALSE)
+
+rm(list = ls())
+```
+
+#import data
+```{r}
+data_radstrassen <- read_csv("../data/rad_rsp_route_line.csv", show_col_types = FALSE)
+data_brunnen <- read_csv("../data/opendata_trinkwasserbrunnen.csv")
+data_parken <- read_csv("../data/opendata_ruhver_fahrradparken_line.csv")
+data_service <- read_csv("../data/ruhver_radservicestation_point.csv")
+```
+
+```{r}
+head(data_brunnen)
+```
+
+```{r}
+head(data_radstrassen)
+```
+
+```{r}
+head(data_parken)
+```
+
+```{r}
+head(data_service)
+```
+
+```{r}
+data_radstrassen |>
+  count(status_bedeutung)
+```
+#sf-Objekte
+```{r}
+data_radstrassen_sf <- st_as_sf(data_radstrassen, wkt = "shape", crs = 25832)
+data_brunnen_sf <- st_as_sf(data_brunnen, wkt = "shape", crs = 25832)
+data_parken_sf <- st_as_sf(data_parken, wkt = "shape", crs = 25832)
+data_service_sf <- st_as_sf(data_service, wkt = "shape", crs = 25832)
+```
+
+```{r}
+p <- ggplot() +
+
+geom_sf(data = data_radstrassen_sf, color = "gray", size = 1.2)
+geom_sf(data = data_parken_sf, color = "red", shape = 17, size = 3)
+geom_sf(data = data_brunnen_sf, color = "blue", shape = 20, size = 3)
+geom_sf(data = data_service_sf, col = "orange", shape = 11, size = 3)
+ggtitle("Fahrradstraßen, Parkplätze und Trinkbrunnen")
+
+theme_minimal + theme(legend.position = "top")
+
+ggsave(plot = last_plot(), filename = "../plots/street_parking_brunnen_plot.png", height = 8, width = 10)
+```
+
+
+
+```{r}
+
+
